@@ -84,6 +84,14 @@ def test_invalid_json_is_rejected():
     assert gateway.post("/v1/chat/completions", content="not json").status_code == 400
 
 
+def test_extra_space_around_a_pasted_key_is_ignored(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", " groq-key\n")
+    seen = []
+    fake_provider(monkeypatch, lambda request: seen.append(request) or httpx.Response(200, json={}))
+    assert send().status_code == 200
+    assert seen[0].headers["authorization"] == "Bearer groq-key"
+
+
 def test_missing_key(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY")
     assert send().status_code == 500

@@ -37,6 +37,10 @@ for an hour. To see that:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
 
+To talk to the one on the internet, put its key in `.env` as `ONLINE_GATEWAY_API_KEY` and add `--online`:
+
+    & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" --online
+
 ## Dashboard
 
 Every message is logged in Postgres: who, which provider, how long, tokens and estimated cost, but never the words.

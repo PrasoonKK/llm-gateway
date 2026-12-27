@@ -163,9 +163,9 @@ async def ask_provider(name: str, alias: str, body: dict, log: requestlog.Entry)
     model = provider["models"][alias]
     log.provider = name
     log.attempts += 1
-    key = os.getenv(provider["key_name"])
+    key = os.getenv(provider["key_name"], "").strip()  # a pasted key often brings a space or new line along
     if not key:
-        raise ProviderError(500, f"{provider['key_name']} is missing. Add it to .env and restart the server.", can_retry=False)
+        raise ProviderError(500, f"{provider['key_name']} is missing. Add it to the gateway's settings and restart it.", can_retry=False)
 
     body = {**body, "model": model}
     options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else {}
