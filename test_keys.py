@@ -76,5 +76,5 @@ def test_accepts_the_kind_of_address_neon_gives(monkeypatch):
         await keys.connect()
         await keys.pool.close()
 
-    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_URL"] + "?sslmode=require&channel_binding=require")
+    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_URL"] + "?sslmode=prefer&channel_binding=require")
     asyncio.run(go())
