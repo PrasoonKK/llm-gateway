@@ -3,19 +3,21 @@ import json
 import math
 import os
 from contextlib import asynccontextmanager
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Literal
 
 import asyncpg
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import keys
+import requestlog
 from cache import Cache, cache_key, can_cache
 from ratelimit import RateLimiter
-from router import ProviderError, ask_with_failover
+from router import ProviderError, ask_with_failover, breakers
 
 load_dotenv()
 
@@ -42,9 +44,11 @@ PROVIDERS = {
 async def lifespan(app: FastAPI):
     """Runs when the server starts, and after `yield` when it stops."""
     await keys.connect()
+    await requestlog.start()
     app.state.limiter = limiter = RateLimiter(os.environ["REDIS_URL"])
     app.state.cache = Cache(limiter.redis, limiter.breaker)
     yield
+    await requestlog.stop()
     await limiter.redis.aclose()
     await keys.pool.close()
 
@@ -85,12 +89,14 @@ async def limited(request: Request, who=Depends(caller)):
     """The rate limit: stops a key that has sent too many messages."""
     wait = await request.app.state.limiter.take(who["id"], who["rate_limit"])
     if wait > 0:
+        requestlog.Entry(who["id"], status=429).save()
         seconds = math.ceil(wait)
         raise HTTPException(
             429,
             f"Too many messages: this key may send {who['rate_limit']} a minute. Try again in {seconds}s.",
             {"Retry-After": str(seconds)},
         )
+    return who
 
 
 async def admin(who=Depends(caller)):
@@ -98,23 +104,46 @@ async def admin(who=Depends(caller)):
         raise HTTPException(403, "Only an admin key can do this.")
 
 
-async def relay(response: httpx.Response, name: str):
+def read_usage(line: bytes):
+    """From one streamed line: the token counts, and whether the line holds nothing else."""
+    try:
+        event = json.loads(line.strip().removeprefix(b"data:"))
+        return event.get("usage"), event.get("choices") == []
+    except (ValueError, AttributeError):
+        return None, False
+
+
+async def relay(response: httpx.Response, name: str, model: str, wants_usage: bool, log: requestlog.Entry):
     """Pass a streamed answer on as it arrives. If it breaks off, end with an error event."""
     unfinished = b""
     done = False
     problem = f"{name} stopped before the answer was complete."
+    log.status = 499  # what we log if the app hangs up before the end
     try:
         async for chunk in response.aiter_bytes():
             # Only send whole lines, so a break never leaves half a message.
             lines, newline, unfinished = (unfinished + chunk).rpartition(b"\n")
-            if newline:
-                done = done or any(line.strip() == b"data: [DONE]" for line in lines.split(b"\n"))
-                yield lines + newline
+            if not newline:
+                continue
+            send = []
+            for line in lines.split(b"\n"):
+                if line.strip() == b"data: [DONE]":
+                    done = True
+                elif b'"usage"' in line:
+                    usage, nothing_else = read_usage(line)
+                    log.count_tokens(usage, model)
+                    if nothing_else and not wants_usage:
+                        continue  # we asked for this line, not the app
+                send.append(line)
+            yield b"\n".join(send) + newline
+        log.status = 200 if done else 502
     except httpx.TimeoutException:
         problem = f"{name} took too long to continue the answer."
+        log.status = 200 if done else 504
     except httpx.RequestError:
-        pass
+        log.status = 200 if done else 502
     finally:
+        log.save()
         await response.aclose()
     if not done:
         yield f"\ndata: {json.dumps(error_body(problem))}\n\n".encode()
@@ -128,12 +157,21 @@ def retry_after(response: httpx.Response) -> float:
         return float("inf")
 
 
-async def ask_provider(name: str, alias: str, body: dict):
+async def ask_provider(name: str, alias: str, body: dict, log: requestlog.Entry):
     """Ask one provider. Returns the reply for the app, or raises ProviderError."""
     provider = PROVIDERS[name]
+    model = provider["models"][alias]
+    log.provider = name
+    log.attempts += 1
     key = os.getenv(provider["key_name"])
     if not key:
         raise ProviderError(500, f"{provider['key_name']} is missing. Add it to .env and restart the server.", can_retry=False)
+
+    body = {**body, "model": model}
+    options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else {}
+    if body.get("stream"):
+        # Ask for token counts, so we can log the cost.
+        body["stream_options"] = {**options, "include_usage": True}
 
     try:
         response = await client.send(
@@ -141,13 +179,15 @@ async def ask_provider(name: str, alias: str, body: dict):
                 "POST",
                 provider["url"],
                 headers={"Authorization": f"Bearer {key}"},
-                json={**body, "model": provider["models"][alias]},
+                json=body,
             ),
             stream=True,
         )
         if body.get("stream") and response.is_success:
             return StreamingResponse(
-                relay(response, name), media_type="text/event-stream", headers={"X-Provider": name}
+                relay(response, name, model, bool(options.get("include_usage")), log),
+                media_type="text/event-stream",
+                headers={"X-Provider": name},
             )
         await response.aread()
     except httpx.TimeoutException:
@@ -166,6 +206,7 @@ async def ask_provider(name: str, alias: str, body: dict):
     except ValueError:
         raise ProviderError(502, f"{name} sent back something that is not JSON.")
     if response.is_success:
+        log.count_tokens(data.get("usage") if isinstance(data, dict) else None, model)
         return JSONResponse(data, headers={"X-Provider": name})
     # Keep only the message: the rest differs per provider and can include our account ID.
     try:
@@ -201,8 +242,38 @@ async def revoke_key(key_id: int):
     return {"id": key_id, "revoked": True}
 
 
-@app.post("/v1/chat/completions", dependencies=[Depends(limited)])
-async def chat(request: Request, who=Depends(caller)):
+@app.get("/admin/stats", dependencies=[Depends(admin)])
+async def stats(minutes: Annotated[int, Query(ge=1, le=1440)] = 60):
+    numbers = await requestlog.stats(minutes)
+    seen = {provider["name"]: provider for provider in numbers["providers"]}
+    nothing = {"messages": 0, "errors": 0, "p50_ms": None, "p95_ms": None}
+    numbers["providers"] = [
+        {"name": name, **nothing, **seen.get(name, {}), "breaker": breakers[name].state()} for name in PROVIDERS
+    ]
+    return numbers
+
+
+@app.get("/dashboard")
+def dashboard():
+    # The page itself holds no data. It asks for an admin key, then calls /admin/stats.
+    return FileResponse(Path(__file__).with_name("dashboard.html"))
+
+
+@app.post("/v1/chat/completions")
+async def chat(request: Request, who=Depends(limited)):
+    log = requestlog.Entry(who["id"])
+    streaming = False
+    try:
+        response = await answer(request, who, log)
+        streaming = isinstance(response, StreamingResponse)  # then relay() logs it at the end
+        log.status = response.status_code
+        return response
+    finally:
+        if not streaming:
+            log.save()
+
+
+async def answer(request: Request, who, log: requestlog.Entry):
     # 1. Check the request.
     try:
         body = await request.json()
@@ -219,16 +290,19 @@ async def chat(request: Request, who=Depends(caller)):
     if not names:
         return error(400, "Unknown model. Use 'fast', or name a provider, such as 'openrouter/fast'.")
 
+    log.model = body["model"]
+
     # 3. Has this key asked exactly this before?
     saved_as = cache_key(who["id"], body) if can_cache(body) else None
     cache = request.app.state.cache
     if saved_as and (saved := await cache.get(saved_as)):
-        name, answer = saved
-        return Response(answer, media_type="application/json", headers={"X-Provider": name, "X-Cache": "hit"})
+        log.provider, saved_answer = saved
+        log.cache_hit = True
+        return Response(saved_answer, media_type="application/json", headers={"X-Provider": log.provider, "X-Cache": "hit"})
 
     # 4. Let the router find a provider that answers.
     try:
-        response = await ask_with_failover(names, lambda name: ask_provider(name, alias, body))
+        response = await ask_with_failover(names, lambda name: ask_provider(name, alias, body, log))
     except ProviderError as problem:
         return error(problem.status, problem.message)
     if saved_as:

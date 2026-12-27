@@ -37,6 +37,11 @@ for an hour. To see that:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
 
+## Dashboard
+
+Every message is logged in Postgres: who, which provider, how long, tokens and estimated cost, but never the words.
+Open http://127.0.0.1:8000/dashboard and enter an admin key to see the numbers.
+
 ## Test it
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe -m pytest

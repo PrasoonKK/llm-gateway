@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Gateway</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f9f9f9, #0b0b0b);
+    --surface: light-dark(#ffffff, #191919);
+    --ink: light-dark(#191919, #efefef);
+    --ink-2: light-dark(#666666, #9c9c9c);
+    --grid: light-dark(#e7e7e7, #303030);
+    --axis: light-dark(#c2c2c2, #474747);
+    --border: light-dark(rgb(11 11 11 / .1), rgb(255 255 255 / .1));
+    --series-1: light-dark(#257de0, #338ced);
+    --series-2: light-dark(#f47230, #e76624);
+    --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 14px; margin: 0; }
+  .note { color: var(--ink-2); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .row { display: grid; gap: 16px; margin-bottom: 16px; }
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  @media (min-width: 640px) { .tiles { grid-template-columns: repeat(3, 1fr); } }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+  .charts > *, .tiles > * { min-width: 0; }
+  .tile b { display: block; font-size: 26px; font-weight: 600; line-height: 1.3; }
+  button, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 12px; }
+  button { cursor: pointer; }
+  button[aria-pressed=true] { background: var(--ink); color: var(--surface); }
+  :focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+  #range { display: flex; gap: 8px; margin-bottom: 16px; }
+  #login { max-width: 420px; margin: 15vh auto; }
+  #login label { display: block; margin: 12px 0 4px; }
+  #login input { width: 100%; margin-bottom: 12px; }
+  #problem { color: var(--ink); border-left: 3px solid var(--critical); padding-left: 8px; }
+  .legend { display: flex; gap: 16px; color: var(--ink-2); }
+  .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+  .plot { position: relative; margin-top: 8px; }
+  .plot svg { display: block; width: 100%; height: 200px; }
+  svg text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; white-space: nowrap; }
+  .table { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: right; padding: 8px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { color: var(--ink-2); font-weight: 400; }
+  th:first-child, td:first-child, th.left, td.left { text-align: left; }
+  details { margin-top: 8px; color: var(--ink-2); }
+  details .table { max-height: 240px; overflow: auto; }
+  .stale { opacity: .5; }
+</style>
+
+<form id="login" class="card" hidden>
+  <h1>LLM Gateway</h1>
+  <label for="key">Your admin key</label>
+  <input id="key" type="password" autocomplete="off" required>
+  <button>Open dashboard</button>
+  <p class="note">The key stays in this browser tab and is forgotten when you close it.</p>
+  <p id="login-problem" role="alert"></p>
+</form>
+
+<main id="board" hidden>
+  <header>
+    <h1>LLM Gateway</h1>
+    <span class="note" id="updated"></span>
+    <button id="leave" style="margin-left:auto">Forget key</button>
+  </header>
+  <p id="problem" role="alert" hidden></p>
+  <div id="range" role="group" aria-label="Time range">
+    <button data-minutes="15">Last 15 minutes</button>
+    <button data-minutes="60">Last hour</button>
+    <button data-minutes="1440">Last 24 hours</button>
+  </div>
+  <div id="content">
+    <div class="row tiles" id="tiles"></div>
+    <div class="row charts">
+      <section class="card" id="messages"><h2></h2><div class="plot"></div>
+        <details><summary>Show as table</summary><div class="table"></div></details></section>
+      <section class="card" id="speed"><h2>Time to answer</h2>
+        <div class="legend">
+          <span><i class="key" style="background:var(--series-1)"></i>Typical (p50)</span>
+          <span><i class="key" style="background:var(--series-2)"></i>Slow (p95)</span>
+        </div><div class="plot"></div>
+        <details><summary>Show as table</summary><div class="table"></div></details></section>
+    </div>
+    <section class="card"><h2>Providers</h2><div class="table" id="providers"></div></section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let minutes = 60, latest = null;
+
+// Text always goes in as text, never as HTML, so names cannot inject code into the page.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function svg(tag, attributes, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+const count = n => n >= 10000 ? Intl.NumberFormat("en", {notation: "compact", maximumFractionDigits: 1}).format(n) : n.toLocaleString("en");
+const time = ms => ms == null ? "–" : ms === 0 ? "0" : ms < 1000 ? `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+const share = (part, whole) => whole ? `${(100 * part / whole).toFixed(1).replace(".0", "")}%` : "–";
+const dollars = n => n === 0 ? "$0" : n < 0.01 ? `$${+n.toPrecision(2)}` : `$${n.toFixed(2)}`;
+const clock = at => new Date(at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+
+function table(heads, rows) {
+  return el("table", {},
+    el("thead", {}, el("tr", {}, ...heads.map(h => el("th", {scope: "col", textContent: h})))),
+    el("tbody", {}, ...rows.map(row => el("tr", {}, ...row.map(cell => el("td", {}, cell))))));
+}
+
+function tidyMax(max) {
+  if (max <= 4) return 4;
+  const size = 10 ** Math.floor(Math.log10(max));
+  return [1, 2, 4, 6, 8, 10].map(n => n * size).find(n => n >= max);
+}
+
+/* One chart. `series` has one entry per line, or a single entry drawn as bars. */
+function chart(place, slots, series, bars, format, describe) {
+  const width = place.clientWidth, height = 200, left = 48, right = 12, top = 10, bottom = 24;
+  if (!width) return;
+  const max = tidyMax(Math.max(0, ...slots.flatMap(s => series.map(line => s[line.field] ?? 0))));
+  const band = (width - left - right) / slots.length;
+  const x = i => left + band * (i + .5), y = v => height - bottom - (height - top - bottom) * v / max;
+  const picture = svg("svg", {viewBox: `0 0 ${width} ${height}`, role: "img", tabindex: 0, "aria-label": describe});
+
+  for (const v of [0, max / 2, max]) {
+    picture.append(svg("line", {x1: left, x2: width - right, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)"}),
+      svg("text", {x: left - 8, y: y(v) + 4, "text-anchor": "end"}, format(v)));
+  }
+  const every = Math.ceil(slots.length / Math.max(2, Math.floor((width - left) / 90)));
+  for (let i = 0; i < slots.length; i += every)
+    picture.append(svg("text", {x: x(i), y: height - 6, "text-anchor": i ? "middle" : "start"}, clock(slots[i].at)));
+
+  if (bars) slots.forEach((slot, i) => {
+    const value = slot[series[0].field];
+    if (!value) return;
+    const w = Math.max(1, Math.min(24, band - 2)), h = height - bottom - y(value), r = Math.min(4, w / 2, h);
+    picture.append(svg("path", {fill: series[0].color, d:
+      `M${x(i) - w / 2},${height - bottom}v${r - h}q0,${-r} ${r},${-r}h${w - 2 * r}q${r},0 ${r},${r}v${h - r}z`}));
+  });
+  else for (const line of series) {
+    // A gap in the data is a gap in the line. A point with no neighbours is drawn as a dot.
+    const has = i => slots[i]?.[line.field] != null;
+    let path = "";
+    slots.forEach((slot, i) => {
+      if (!has(i)) return;
+      path += `${has(i - 1) ? "L" : "M"}${x(i)},${y(slot[line.field])}`;
+      if (!has(i - 1) && !has(i + 1))
+        picture.append(svg("circle", {cx: x(i), cy: y(slot[line.field]), r: 4, fill: line.color, stroke: "var(--surface)", "stroke-width": 2}));
+    });
+    picture.append(svg("path", {d: path, fill: "none", stroke: line.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+  }
+
+  const cross = svg("line", {y1: top, y2: height - bottom, stroke: "var(--ink-2)", visibility: "hidden"});
+  picture.append(cross);
+  const tip = el("div", {className: "tip", hidden: true});
+  let at = slots.length - 1;
+  function show(i) {
+    at = Math.max(0, Math.min(slots.length - 1, i));
+    cross.setAttribute("x1", x(at)); cross.setAttribute("x2", x(at)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("div", {className: "note", textContent: clock(slots[at].at)}), ...series.map(line => {
+      const key = el("i", {className: "key"}); key.style.background = line.color;
+      return el("div", {}, key, el("strong", {textContent: format(slots[at][line.field])}), ` ${line.name}`);
+    }));
+    tip.hidden = false;
+    tip.style.left = `${Math.max(0, Math.min(width - tip.offsetWidth, x(at) + (x(at) > width / 2 ? -tip.offsetWidth - 10 : 10)))}px`;
+  }
+  const hide = () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); };
+  picture.addEventListener("pointermove", e => show(Math.floor((e.clientX - picture.getBoundingClientRect().left - left) / band)));
+  picture.addEventListener("pointerleave", hide);
+  picture.addEventListener("focus", () => show(at));
+  picture.addEventListener("blur", hide);
+  picture.addEventListener("keydown", e => {
+    const move = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+    if (move) { e.preventDefault(); show(at + move); }
+  });
+  place.replaceChildren(picture, tip);
+}
+
+function draw() {
+  const {totals: t, timeline, providers, step_minutes: step} = latest;
+  const tile = (label, value, note) => el("div", {className: "card tile"},
+    el("span", {className: "note", textContent: label}), el("b", {textContent: value}), el("span", {className: "note", textContent: note}));
+  $("tiles").replaceChildren(
+    tile("Messages", count(t.messages), `${(t.messages / latest.minutes).toFixed(1)} a minute`),
+    tile("Typical time (p50)", time(t.p50_ms), "half are faster"),
+    tile("Slow time (p95)", time(t.p95_ms), "95 of 100 are faster"),
+    tile("Failed", share(t.errors, t.messages), `${count(t.errors)} failed, ${count(t.slowed_down)} over their limit`),
+    tile("From the cache", share(t.cache_hits, t.messages), `${count(t.cache_hits)} saved answers`),
+    tile("Estimated cost", dollars(t.cost), `${count(t.tokens_in + t.tokens_out)} tokens, at paid prices`));
+
+  const title = step === 1 ? "Messages per minute" : `Messages per ${step} minutes`;
+  $("messages").querySelector("h2").textContent = title;
+  // Redrawing would close an open tooltip, so leave a chart alone while someone is reading it.
+  const reading = id => $(id).querySelector(".plot").matches(":hover, :focus-within");
+  if (!reading("messages")) chart($("messages").querySelector(".plot"), timeline,
+    [{field: "messages", name: "messages", color: "var(--series-1)"}], true, count, `${title}. Use the arrow keys to read values.`);
+  if (!reading("speed")) chart($("speed").querySelector(".plot"), timeline, [
+    {field: "p50_ms", name: "typical (p50)", color: "var(--series-1)"},
+    {field: "p95_ms", name: "slow (p95)", color: "var(--series-2)"}], false, time, "Time to answer. Use the arrow keys to read values.");
+  const busy = timeline.filter(s => s.messages).reverse();
+  $("messages").querySelector(".table").replaceChildren(table(["Time", "Messages"], busy.map(s => [clock(s.at), count(s.messages)])));
+  $("speed").querySelector(".table").replaceChildren(table(["Time", "Typical (p50)", "Slow (p95)"], busy.map(s => [clock(s.at), time(s.p50_ms), time(s.p95_ms)])));
+
+  const health = {working: ["●", "--good", "Working"], resting: ["▲", "--critical", "Resting after failures"], "about to be tested": ["◆", "--warning", "About to be tested"]};
+  $("providers").replaceChildren(table(["Provider", "Health", "Messages", "Failed", "Typical (p50)", "Slow (p95)"], providers.map(p => {
+    const [icon, color, words] = health[p.breaker];
+    const mark = el("span", {textContent: icon + " ", ariaHidden: "true"}); mark.style.color = `var(${color})`;
+    return [p.name, el("span", {}, mark, words), count(p.messages), count(p.errors), time(p.p50_ms), time(p.p95_ms)];
+  })));
+  $("providers").querySelectorAll("tr > :nth-child(2)").forEach(cell => cell.classList.add("left"));
+}
+
+function askForKey(problem = "") {
+  sessionStorage.removeItem("key");
+  latest = null;
+  $("board").hidden = true;
+  $("login").hidden = false;
+  $("login-problem").textContent = problem;
+  $("key").value = "";
+  $("key").focus();
+}
+
+async function refresh() {
+  const key = sessionStorage.getItem("key"), wanted = minutes;
+  if (!key) return askForKey();
+  try {
+    const response = await fetch(`/admin/stats?minutes=${wanted}`, {headers: {Authorization: `Bearer ${key}`}});
+    if (response.status === 401) return askForKey("That key is not valid.");
+    if (response.status === 403) return askForKey("That is a client key. The dashboard needs an admin key.");
+    if (!response.ok) throw new Error(`The gateway answered with error ${response.status}.`);
+    const numbers = await response.json();
+    if (wanted !== minutes || key !== sessionStorage.getItem("key")) return;  // the reader moved on while we waited
+    latest = numbers;
+    $("login").hidden = true;
+    $("board").hidden = false;
+    $("problem").hidden = true;
+    $("content").classList.remove("stale");
+    $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    draw();
+  } catch (problem) {
+    if (!latest) return askForKey("Could not load the numbers. Is the gateway running?");
+    $("problem").textContent = `These numbers are old. ${problem instanceof TypeError ? "The gateway cannot be reached." : problem.message}`;
+    $("problem").hidden = false;
+    $("content").classList.add("stale");
+  }
+}
+
+function pick(value) {
+  minutes = value;
+  for (const button of $("range").children) button.setAttribute("aria-pressed", +button.dataset.minutes === value);
+}
+
+$("login").addEventListener("submit", event => {
+  event.preventDefault();
+  sessionStorage.setItem("key", $("key").value.trim());
+  refresh();
+});
+$("leave").addEventListener("click", () => askForKey());
+$("range").addEventListener("click", event => {
+  if (!event.target.dataset.minutes) return;
+  pick(+event.target.dataset.minutes);
+  $("content").classList.add("stale");
+  refresh();
+});
+addEventListener("resize", () => latest && draw());
+setInterval(() => latest && !document.hidden && refresh(), 5000);
+pick(60);
+if (!location.protocol.startsWith("http")) {
+  // Opened as a file, the page has no gateway to ask.
+  const address = "http://127.0.0.1:8000/dashboard";
+  $("login").replaceChildren(el("h1", {textContent: "LLM Gateway"}),
+    el("p", {}, "This page only works through the gateway. Start it, then open ", el("a", {href: address, textContent: address}), "."));
+  $("login").hidden = false;
+} else refresh();
+</script>
+</html>

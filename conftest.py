@@ -22,5 +22,5 @@ def gateway(monkeypatch, redis_url):
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_URL"].rpartition("/")[0] + "/gateway_test")
     with TestClient(main.app) as gateway:
-        gateway.portal.call(keys.pool.execute, "TRUNCATE api_keys RESTART IDENTITY")
+        gateway.portal.call(keys.pool.execute, "TRUNCATE api_keys, requests RESTART IDENTITY")
         yield gateway

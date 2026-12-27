@@ -32,3 +32,9 @@ class Breaker:
             return False
         self.rest_until = now() + REST
         return True
+
+    def state(self):
+        """For the dashboard."""
+        if self.failures < MAX_FAILURES:
+            return "working"
+        return "resting" if now() < self.rest_until else "about to be tested"

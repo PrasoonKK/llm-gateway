@@ -15,8 +15,7 @@ gateway = TestClient(main.app)
 @pytest.fixture(autouse=True)
 def logged_in():
     """These tests are not about keys or limits, so let everyone in."""
-    main.app.dependency_overrides[main.limited] = lambda: None
-    main.app.dependency_overrides[main.caller] = lambda: {"id": 1}
+    main.app.dependency_overrides[main.limited] = lambda: {"id": 1}
     main.app.state.cache = None  # tested in test_cache.py
     yield
     main.app.dependency_overrides.clear()
@@ -122,7 +121,7 @@ def test_gemini_bad_key_is_our_problem(monkeypatch):
 def test_router_is_told_if_and_when_to_retry(monkeypatch, status, headers, wait, can_retry):
     fake_provider(monkeypatch, lambda request: httpx.Response(status, headers=headers, json={}))
     with pytest.raises(router.ProviderError) as caught:
-        asyncio.run(main.ask_provider("groq", "fast", HELLO))
+        asyncio.run(main.ask_provider("groq", "fast", HELLO, main.requestlog.Entry(1)))
     assert (caught.value.retry_after, caught.value.can_retry) == (wait, can_retry)
 
 
