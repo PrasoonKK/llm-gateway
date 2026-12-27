@@ -3,6 +3,7 @@
 The jar holds one minute's worth and refills steadily. An empty jar means "slow down".
 """
 import time
+from datetime import datetime, timezone
 
 import redis.asyncio as redis
 from redis.asyncio.retry import Retry
@@ -57,6 +58,13 @@ class RateLimiter:
             except (redis.RedisError, OSError):
                 self.breaker.failed()
         return self.take_from_memory(key_id, limit)
+
+    async def count_today(self, name: str) -> int:
+        """Add one to today's count and return it. Raises an error when Redis is down."""
+        key = f"today:{name}:{datetime.now(timezone.utc):%Y-%m-%d}"
+        count = await self.redis.incr(key)
+        await self.redis.expire(key, 86_400)
+        return count
 
     def take_from_memory(self, key_id: int, limit: int) -> float:
         """The same sums without Redis. Each gateway then counts alone, so the limit is per gateway."""

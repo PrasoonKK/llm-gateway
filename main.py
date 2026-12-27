@@ -4,12 +4,15 @@ import itertools
 import json
 import math
 import os
+import time
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 import asyncpg
 import httpx
+import redis
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -17,6 +20,7 @@ from pydantic import BaseModel, Field
 
 import keys
 import requestlog
+from breaker import Breaker
 from cache import Cache, cache_key, can_cache
 from ratelimit import RateLimiter
 from router import ProviderError, ask_with_failover, breakers
@@ -312,6 +316,86 @@ async def stats(minutes: Annotated[int, Query(ge=1, le=1440)] = 60):
 def dashboard():
     # The page itself holds no data. It asks for an admin key, then calls /admin/stats.
     return FileResponse(Path(__file__).with_name("dashboard.html"))
+
+
+# The demo page needs no key, so these limits protect our provider plans.
+DEMO_VISITOR = 8  # messages a minute
+DEMO_EVERYONE = 15  # messages a minute, all visitors together
+DEMO_DAY = 300  # messages a day, all visitors together
+DEMO_RULES = "You are a demo on a web page. Answer in at most three short sentences of plain text, without Markdown."
+demo_breakers = {}  # visitor -> their own circuit breakers
+
+
+@app.get("/")
+def demo():
+    return FileResponse(Path(__file__).with_name("demo.html"))
+
+
+class DemoMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=300)
+    visitor: str = Field(min_length=1, max_length=40)  # a random name made by the page
+    break_groq: bool = False
+
+
+@app.post("/demo/chat")
+async def demo_chat(request: Request, sent: DemoMessage):
+    """One message from the demo page. Also tells which providers were tried, so the page can draw the route."""
+    limiter = request.app.state.limiter
+    # Render sits behind Cloudflare, which puts the visitor's real address here.
+    address = request.headers.get("cf-connecting-ip") or request.client.host
+    for who, limit in ((address, DEMO_VISITOR), ("everyone", DEMO_EVERYONE)):
+        wait = math.ceil(await limiter.take(f"demo:{who}", limit))
+        if wait:
+            raise HTTPException(429, f"The demo is busy. Try again in {wait} s.", {"Retry-After": str(wait)})
+    try:
+        today = await limiter.count_today("demo")
+    except (redis.RedisError, OSError):
+        raise HTTPException(503, "The demo is closed for a moment. Try again soon.")
+    if today > DEMO_DAY:
+        raise HTTPException(429, "The demo has used up its free messages for today. Come back tomorrow.")
+
+    if len(demo_breakers) >= 1000:
+        demo_breakers.clear()
+    breakers = demo_breakers.setdefault(sent.visitor, defaultdict(Breaker))
+    body = {
+        "messages": [{"role": "system", "content": DEMO_RULES}, {"role": "user", "content": sent.message}],
+        "max_tokens": 1000,  # some models think first, and that counts too
+    }
+    log = requestlog.Entry(0, model="demo")  # no key has number 0
+    tries = dict.fromkeys(PROVIDERS, 0)
+
+    async def ask(name):
+        tries[name] += 1
+        if name == "groq" and sent.break_groq:
+            log.provider = name
+            raise ProviderError(503, "Switched off by the visitor.")
+        response = await ask_provider(name, "fast", body, log)
+        try:
+            text = json.loads(response.body)["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, TypeError, AttributeError):
+            text = ""
+        if not text:
+            raise ProviderError(502, f"{name} sent an empty answer.", can_retry=False)
+        return name, text
+
+    try:
+        async with asyncio.timeout(TIME_LIMIT):
+            provider, text = await ask_with_failover(list(PROVIDERS), ask, breakers)
+        log.status = 200
+    except (ProviderError, TimeoutError):
+        # No details here: a provider's own message can name our account.
+        log.status = 503
+        raise HTTPException(503, "No provider could answer just now. Try again soon.")
+    finally:
+        log.save()
+
+    route = []
+    for name in PROVIDERS:
+        result = "answered" if name == provider else "failed" if tries[name] else "resting"
+        route.append({"provider": name, "result": result, "tries": tries[name]})
+        if name == provider:
+            break
+    return {"answer": text, "provider": provider, "ms": (time.perf_counter() - log.started) * 1000, "route": route}
 
 
 @app.post("/v1/chat/completions")

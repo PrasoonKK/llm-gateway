@@ -52,11 +52,12 @@ async def ask_with_retry(name, ask):
             attempt = attempt + 1
 
 
-async def ask_with_failover(names, ask):
+async def ask_with_failover(names, ask, breakers=breakers):
     """Return the first answer we can get.
 
     names: the providers to try, in order, such as ["groq", "gemini"]
     ask:   `await ask("groq")` returns Groq's answer, or raises ProviderError
+    breakers: the demo page passes its own, so a visitor's pretend failures stay theirs
     """
     # Only switch when the provider has a problem (429, or 500 and above).
     # For any other error the request itself is bad, so stop and raise it at once.

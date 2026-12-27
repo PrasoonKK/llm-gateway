@@ -12,6 +12,9 @@ flowchart LR
     Limit & Cache -.- Redis[(Redis)]
 ```
 
+**[Try the live demo](https://llm-gateway-u1en.onrender.com)**: break Groq and watch your message go to Gemini.
+It runs on a free server that sleeps when unused, so the first visit can take a minute.
+
 ## Measured results
 
 From `loadtest.py`: the real gateway, Postgres and Redis on one laptop (Core i7-12700H, Linux in WSL),
@@ -48,6 +51,8 @@ Splitting them into 20 small groups raised that to 756.
 - **A streamed answer** can move to another provider only before its first word. After that the app gets an error event,
   because a second model would not continue the same sentence.
 - **Every message has 90 seconds** to get an answer, over all tries and providers.
+- **The demo page needs no key,** so it has its own limits: per visitor, for everyone together, and per day. Without Redis
+  it cannot count, so it closes. Breaking Groq there only affects that visitor.
 - **Only hashes of API keys are stored,** and the words of messages are never logged. The cache keeps answers for an hour, separately per key.
 
 Known limits: a provider that hangs without answering is given up on only after 60 seconds, and each gateway
