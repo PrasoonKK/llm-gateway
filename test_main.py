@@ -13,6 +13,16 @@ gateway = TestClient(main.app)
 
 
 @pytest.fixture(autouse=True)
+def logged_in():
+    """These tests are not about keys or limits, so let everyone in."""
+    main.app.dependency_overrides[main.limited] = lambda: None
+    main.app.dependency_overrides[main.caller] = lambda: {"id": 1}
+    main.app.state.cache = None  # tested in test_cache.py
+    yield
+    main.app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
 def fake_key(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "groq-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
@@ -49,13 +59,13 @@ def test_passes_request_on_and_returns_answer(monkeypatch, model, name, auth):
         return httpx.Response(200, json=answer)
 
     fake_provider(monkeypatch, provider)
-    response = send({**HELLO, "model": model, "temperature": 0})
+    response = send({**HELLO, "model": model, "temperature": 0.5})
     assert (response.status_code, response.json()) == (200, answer)
     assert response.headers["x-provider"] == name
     assert str(seen[0].url) == main.PROVIDERS[name]["url"]
     assert seen[0].headers.get("authorization") == auth
     assert json.loads(seen[0].content) == {
-        **HELLO, "temperature": 0, "model": main.PROVIDERS[name]["models"]["fast"]
+        **HELLO, "temperature": 0.5, "model": main.PROVIDERS[name]["models"]["fast"]
     }
 
 

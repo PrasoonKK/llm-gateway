@@ -8,11 +8,22 @@ to Groq, OpenRouter or Gemini, and can stream the answer word by word.
     python -m venv $HOME\venvs\llm-gateway
     & $HOME\venvs\llm-gateway\Scripts\python.exe -m pip install -r requirements.txt
 
-Copy `.env.example` to `.env` and add your three keys. Then start the server:
+Copy `.env.example` to `.env` and add your three provider keys. 
+
+Postgres and Redis run inside Ubuntu (WSL). Windows puts Ubuntu to sleep when it is idle, so keep it awake
+in its own terminal:
+
+    wsl -d Ubuntu --exec sleep infinity
+
+Make yourself a key, and put it in `.env` as `GATEWAY_API_KEY`:
+
+    & $HOME\venvs\llm-gateway\Scripts\python.exe keys.py "my laptop" admin
+
+Then start the server:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe -m uvicorn main:app
 
-In a second terminal:
+In another terminal:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello"
 
@@ -20,6 +31,11 @@ In a second terminal:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" openrouter/fast
     & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" gemini/fast
+
+Each key has a limit of messages per minute. At temperature 0, a repeated question is answered from the cache
+for an hour. To see that:
+
+    & $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
 
 ## Test it
 

@@ -1,12 +1,20 @@
 """LLM gateway: pass a chat request to Groq, Gemini or OpenRouter, streamed or not."""
 import json
+import math
 import os
+from contextlib import asynccontextmanager
+from typing import Literal
 
+import asyncpg
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
 
+import keys
+from cache import Cache, cache_key, can_cache
+from ratelimit import RateLimiter
 from router import ProviderError, ask_with_failover
 
 load_dotenv()
@@ -30,7 +38,18 @@ PROVIDERS = {
     },
 }
 
-app = FastAPI(title="LLM Gateway")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Runs when the server starts, and after `yield` when it stops."""
+    await keys.connect()
+    app.state.limiter = limiter = RateLimiter(os.environ["REDIS_URL"])
+    app.state.cache = Cache(limiter.redis, limiter.breaker)
+    yield
+    await limiter.redis.aclose()
+    await keys.pool.close()
+
+
+app = FastAPI(title="LLM Gateway", lifespan=lifespan)
 client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5))
 
 
@@ -39,8 +58,44 @@ def error_body(message: str) -> dict:
     return {"error": {"message": message, "type": "gateway_error"}}
 
 
-def error(status: int, message: str) -> JSONResponse:
-    return JSONResponse(error_body(message), status)
+def error(status: int, message: str, headers: dict | None = None) -> JSONResponse:
+    return JSONResponse(error_body(message), status, headers)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, problem: HTTPException) -> JSONResponse:
+    return error(problem.status_code, problem.detail, problem.headers)
+
+
+async def caller(request: Request):
+    """The guard: who is calling? Stops the request unless it carries a valid key."""
+    scheme, _, key = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not key:
+        raise HTTPException(401, "Send your API key in the header 'Authorization: Bearer YOUR_KEY'.")
+    try:
+        found = await keys.find(key.strip())
+    except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):  # OSError includes timeouts
+        raise HTTPException(503, "Cannot check API keys right now. Try again soon.")
+    if not found:
+        raise HTTPException(401, "This API key is not valid.")
+    return found
+
+
+async def limited(request: Request, who=Depends(caller)):
+    """The rate limit: stops a key that has sent too many messages."""
+    wait = await request.app.state.limiter.take(who["id"], who["rate_limit"])
+    if wait > 0:
+        seconds = math.ceil(wait)
+        raise HTTPException(
+            429,
+            f"Too many messages: this key may send {who['rate_limit']} a minute. Try again in {seconds}s.",
+            {"Retry-After": str(seconds)},
+        )
+
+
+async def admin(who=Depends(caller)):
+    if who["role"] != "admin":
+        raise HTTPException(403, "Only an admin key can do this.")
 
 
 async def relay(response: httpx.Response, name: str):
@@ -128,9 +183,26 @@ def health():
     return {"status": "ok"}
 
 
-# shortcut: anyone who can reach the server can use it, keep it on 127.0.0.1 until API keys arrive on Day 4
-@app.post("/v1/chat/completions")
-async def chat(request: Request):
+class NewKey(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    role: Literal["client", "admin"] = "client"
+    rate_limit: int = Field(60, ge=1, le=100_000)  # messages per minute
+
+
+@app.post("/admin/keys", status_code=201, dependencies=[Depends(admin)])
+async def create_key(new: NewKey):
+    return await keys.create(new.name, new.role, new.rate_limit)
+
+
+@app.delete("/admin/keys/{key_id}", dependencies=[Depends(admin)])
+async def revoke_key(key_id: int):
+    if not await keys.revoke(key_id):
+        raise HTTPException(404, "There is no active key with that number.")
+    return {"id": key_id, "revoked": True}
+
+
+@app.post("/v1/chat/completions", dependencies=[Depends(limited)])
+async def chat(request: Request, who=Depends(caller)):
     # 1. Check the request.
     try:
         body = await request.json()
@@ -147,8 +219,18 @@ async def chat(request: Request):
     if not names:
         return error(400, "Unknown model. Use 'fast', or name a provider, such as 'openrouter/fast'.")
 
-    # 3. Let the router find a provider that answers.
+    # 3. Has this key asked exactly this before?
+    saved_as = cache_key(who["id"], body) if can_cache(body) else None
+    cache = request.app.state.cache
+    if saved_as and (saved := await cache.get(saved_as)):
+        name, answer = saved
+        return Response(answer, media_type="application/json", headers={"X-Provider": name, "X-Cache": "hit"})
+
+    # 4. Let the router find a provider that answers.
     try:
-        return await ask_with_failover(names, lambda name: ask_provider(name, alias, body))
+        response = await ask_with_failover(names, lambda name: ask_provider(name, alias, body))
     except ProviderError as problem:
         return error(problem.status, problem.message)
+    if saved_as:
+        await cache.save(saved_as, response.headers["x-provider"], response.body)
+    return response
