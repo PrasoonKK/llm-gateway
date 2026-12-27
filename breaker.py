@@ -1,4 +1,4 @@
-"""The circuit breaker: stops us asking a provider that keeps failing. Prasoon writes this."""
+"""The circuit breaker: stops us asking a provider that keeps failing."""
 import time
 
 MAX_FAILURES = 3  # this many failed messages in a row, and the provider gets a rest
@@ -7,7 +7,7 @@ REST = 30  # seconds
 now = time.monotonic  # a clock that only counts forward, in seconds
 
 
-# shortcut: each server copy remembers this by itself, move it to Redis when we run two copies
+# Each gateway process remembers this by itself. To run several, keep it in Redis instead.
 class Breaker:
     """One per provider. It remembers how the last messages went."""
 

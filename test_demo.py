@@ -1,4 +1,5 @@
 import json
+import re
 
 import httpx
 import pytest
@@ -34,7 +35,10 @@ def route(response):
 
 
 def test_page_opens_without_a_key(gateway):
-    assert gateway.get("/").status_code == 200
+    page = gateway.get("/")
+    assert page.status_code == 200
+    fonts = re.findall(r'url\("(/fonts/[^"]+)"\)', page.text)
+    assert fonts and all(gateway.get(font).status_code == 200 for font in fonts)
 
 
 def test_answers_without_a_key_and_keeps_answers_short(demo):

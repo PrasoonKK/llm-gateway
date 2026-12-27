@@ -20,7 +20,7 @@ PRICES = {
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": (0, 0),
 }
 
-# shortcut: rows are kept forever, delete old ones when the table gets big
+# Rows are kept forever, so delete old ones if the table gets big.
 TABLE = """
 CREATE TABLE IF NOT EXISTS requests (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

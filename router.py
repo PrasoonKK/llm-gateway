@@ -1,4 +1,4 @@
-"""The router: decides which provider answers. This is the part Prasoon writes."""
+"""The router: decides which provider answers."""
 import asyncio
 import random
 from collections import defaultdict

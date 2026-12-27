@@ -8,9 +8,9 @@
 
 ### [▶ Try the live demo](https://llm-gateway-u1en.onrender.com)
 
-No sign-up needed. Break Groq, and watch Gemini answer instead.
+No sign-up needed. Cut the line to Groq, and watch the switchboard connect you to Gemini instead.
 
-<a href="https://llm-gateway-u1en.onrender.com"><img src="docs/demo.jpg" width="720" alt="The demo page. Groq is switched off and failed 3 times, so the message went from the gateway to Gemini, which answered."></a>
+<a href="https://llm-gateway-u1en.onrender.com"><img src="docs/demo.jpg" width="720" alt="The demo page, drawn as a telephone switchboard. The line to Groq is cut, so the cable was moved to Gemini, which answered."></a>
 
 <sub>The demo runs on a free server that sleeps when nobody uses it, so the first visit can take a minute.</sub>
 

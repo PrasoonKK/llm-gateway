@@ -16,6 +16,7 @@ import redis
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import keys
@@ -63,6 +64,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="LLM Gateway", lifespan=lifespan)
+app.mount("/fonts", StaticFiles(directory=Path(__file__).with_name("fonts")))
 
 
 class ConnectionGroups(httpx.AsyncBaseTransport):

@@ -8,7 +8,7 @@ from router import ProviderError, ask_with_failover
 
 @pytest.fixture(autouse=True)
 def one_try_each(monkeypatch):
-    """Steps 1 and 2 are only about switching, so each provider gets one try."""
+    """Most of these tests are only about switching, so each provider gets one try."""
     monkeypatch.setattr(router, "MAX_TRIES", 1)
     router.breakers.clear()
 
@@ -42,24 +42,24 @@ def run(names, broken=(), status=503):
         return problem.message, asked
 
 
-def test_step1_uses_first_provider_when_it_works():
+def test_uses_first_provider_when_it_works():
     assert run(["groq", "gemini"]) == ("answer from groq", ["groq"])
 
 
-def test_step1_moves_on_when_first_provider_fails():
+def test_moves_on_when_first_provider_fails():
     assert run(["groq", "gemini", "openrouter"], broken=["groq"]) == ("answer from gemini", ["groq", "gemini"])
 
 
-def test_step1_keeps_moving_on():
+def test_keeps_moving_on():
     answer, asked = run(["groq", "gemini", "openrouter"], broken=["groq", "gemini"])
     assert (answer, asked) == ("answer from openrouter", ["groq", "gemini", "openrouter"])
 
 
-def test_step1_gives_last_error_when_all_fail():
+def test_gives_last_error_when_all_fail():
     assert run(["groq", "gemini"], broken=["groq", "gemini"]) == ("gemini is down", ["groq", "gemini"])
 
 
-def test_step1_does_not_hide_bugs_in_our_own_code():
+def test_does_not_hide_bugs_in_our_own_code():
     async def ask(name):
         raise ZeroDivisionError
 
@@ -68,12 +68,12 @@ def test_step1_does_not_hide_bugs_in_our_own_code():
 
 
 @pytest.mark.parametrize("status", [400, 404, 422, 499])
-def test_step2_stops_when_the_request_is_bad(status):
+def test_stops_when_the_request_is_bad(status):
     assert run(["groq", "gemini"], broken=["groq"], status=status) == ("groq is down", ["groq"])
 
 
 @pytest.mark.parametrize("status", [429, 500, 503, 504])
-def test_step2_still_switches_when_the_provider_has_a_problem(status):
+def test_still_switches_when_the_provider_has_a_problem(status):
     assert run(["groq", "gemini"], broken=["groq"], status=status) == ("answer from gemini", ["groq", "gemini"])
 
 
@@ -90,18 +90,18 @@ def run_with(problem, failures):
     return asyncio.run(ask_with_failover(["groq", "gemini"], ask)), asked
 
 
-def test_step3_asks_again_after_a_brief_problem(waits):
+def test_asks_again_after_a_brief_problem(waits):
     assert run_with(ProviderError(503, "busy"), failures=1) == ("answer from groq", ["groq", "groq"])
     assert len(waits) == 1
 
 
-def test_step3_switches_after_three_tries_and_waits_longer_each_time(waits):
+def test_switches_after_three_tries_and_waits_longer_each_time(waits):
     answer, asked = run_with(ProviderError(503, "busy"), failures=99)
     assert (answer, asked) == ("answer from gemini", ["groq", "groq", "groq", "gemini"])
     assert 0.25 <= waits[0] <= 0.5 <= waits[1] <= 1
 
 
-def test_step3_waits_as_long_as_the_provider_asks(waits):
+def test_waits_as_long_as_the_provider_asks(waits):
     run_with(ProviderError(429, "busy", retry_after=1.5), failures=1)
     assert waits == [1.5]
 
@@ -110,12 +110,12 @@ def test_step3_waits_as_long_as_the_provider_asks(waits):
     ProviderError(429, "busy for a minute", retry_after=60),
     ProviderError(502, "wrong key", can_retry=False),
 ])
-def test_step3_switches_at_once_when_waiting_cannot_help(waits, problem):
+def test_switches_at_once_when_waiting_cannot_help(waits, problem):
     assert run_with(problem, failures=99) == ("answer from gemini", ["groq", "gemini"])
     assert waits == []
 
 
-def test_step3_does_not_repeat_a_bad_request(waits):
+def test_does_not_repeat_a_bad_request(waits):
     with pytest.raises(ProviderError):
         run_with(ProviderError(400, "bad request"), failures=99)
     assert waits == []

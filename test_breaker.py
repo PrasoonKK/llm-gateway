@@ -23,24 +23,24 @@ def resting(clock):
     return b
 
 
-def test_step4_allows_a_new_provider(clock):
+def test_allows_a_new_provider(clock):
     assert breaker.Breaker().allow()
 
 
-def test_step4_two_failures_are_not_enough(clock):
+def test_two_failures_are_not_enough(clock):
     b = breaker.Breaker()
     b.failed()
     b.failed()
     assert b.allow()
 
 
-def test_step4_rests_after_three_failures(resting, clock):
+def test_rests_after_three_failures(resting, clock):
     assert not resting.allow()
     clock["time"] += 29
     assert not resting.allow()
 
 
-def test_step4_an_answer_resets_the_count(clock):
+def test_an_answer_resets_the_count(clock):
     b = breaker.Breaker()
     b.failed()
     b.failed()
@@ -50,20 +50,20 @@ def test_step4_an_answer_resets_the_count(clock):
     assert b.allow()
 
 
-def test_step4_lets_one_test_message_through_after_the_rest(resting, clock):
+def test_lets_one_test_message_through_after_the_rest(resting, clock):
     clock["time"] += 31
     assert resting.allow()
     assert not resting.allow()  # everyone else waits for the test's result
 
 
-def test_step4_opens_up_again_when_the_test_works(resting, clock):
+def test_opens_up_again_when_the_test_works(resting, clock):
     clock["time"] += 31
     resting.allow()
     resting.worked()
     assert resting.allow() and resting.allow()
 
 
-def test_step4_rests_again_when_the_test_fails(resting, clock):
+def test_rests_again_when_the_test_fails(resting, clock):
     clock["time"] += 31
     resting.allow()
     resting.failed()
@@ -71,7 +71,7 @@ def test_step4_rests_again_when_the_test_fails(resting, clock):
     assert not resting.allow()
 
 
-def test_step4_router_skips_a_resting_provider(clock, monkeypatch):
+def test_router_skips_a_resting_provider(clock, monkeypatch):
     monkeypatch.setattr(router, "MAX_TRIES", 1)
     router.breakers.clear()
     asked = []
@@ -87,7 +87,7 @@ def test_step4_router_skips_a_resting_provider(clock, monkeypatch):
     assert asked == ["groq", "gemini"] * 3 + ["gemini"]
 
 
-def test_step4_a_bad_request_does_not_count_as_a_failure(clock, monkeypatch):
+def test_a_bad_request_does_not_count_as_a_failure(clock, monkeypatch):
     router.breakers.clear()
 
     async def ask(name):
