@@ -151,3 +151,24 @@ async def stats(minutes: int) -> dict:
         "timeline": [tidy(row) for row in timeline],
         "providers": [tidy(row) for row in providers],
     }
+
+
+async def demo_stats() -> dict:
+    """The public numbers: only messages from the demo page (key number 0), for the last 30 days."""
+    since = datetime.now(timezone.utc) - timedelta(days=30)
+    typical = "percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE status = 200) AS typical_ms"
+    totals = await keys.pool.fetchrow(
+        f"""SELECT count(*) AS questions, count(*) FILTER (WHERE status = 200) AS answered,
+                   coalesce(sum(cost), 0) AS cost, {typical}
+            FROM requests WHERE key_id = 0 AND at > $1""", since)
+    providers = await keys.pool.fetch(
+        f"""SELECT provider AS name, count(*) AS answered, {typical}
+            FROM requests WHERE key_id = 0 AND at > $1 AND status = 200 GROUP BY provider""", since)
+    recent = await keys.pool.fetch(
+        """SELECT at, CASE WHEN status = 200 THEN provider END AS provider, latency_ms AS ms, cost
+           FROM requests WHERE key_id = 0 AND at > $1 ORDER BY at DESC LIMIT 100""", since)
+    return {
+        "totals": dict(totals),
+        "providers": [dict(row) for row in providers],
+        "recent": [dict(row) for row in recent],
+    }

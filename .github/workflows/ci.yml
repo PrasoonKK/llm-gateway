@@ -47,5 +47,7 @@ jobs:
           test "$(status http://127.0.0.1:8000/dashboard)" = 200
           test "$(status http://127.0.0.1:8000/)" = 200
           test "$(status http://127.0.0.1:8000/fonts/besley.woff2)" = 200
+          test "$(status http://127.0.0.1:8000/logbook)" = 200
+          test "$(status http://127.0.0.1:8000/demo/stats)" = 200
       - if: failure()
         run: docker compose logs || true

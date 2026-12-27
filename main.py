@@ -57,6 +57,8 @@ async def lifespan(app: FastAPI):
     await requestlog.start()
     app.state.limiter = limiter = RateLimiter(os.environ["REDIS_URL"])
     app.state.cache = Cache(limiter.redis, limiter.breaker)
+    app.state.demo_numbers = None, 0
+    app.state.demo_lock = asyncio.Lock()
     yield
     await requestlog.stop()
     await limiter.redis.aclose()
@@ -331,6 +333,30 @@ demo_breakers = {}  # visitor -> their own circuit breakers
 @app.get("/")
 def demo():
     return FileResponse(Path(__file__).with_name("demo.html"))
+
+
+@app.get("/logbook")
+def logbook():
+    return FileResponse(Path(__file__).with_name("logbook.html"))
+
+
+@app.get("/demo/stats")
+async def demo_stats(request: Request):
+    """Anyone may read these numbers, so Postgres is asked at most once every 3 seconds."""
+    state = request.app.state
+    async with state.demo_lock:
+        numbers, until = state.demo_numbers
+        if time.monotonic() >= until:
+            try:
+                numbers = await requestlog.demo_stats()
+            except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):
+                raise HTTPException(503, "The logbook cannot be read right now. Try again soon.")
+            seen = {provider["name"]: provider for provider in numbers["providers"]}
+            numbers["providers"] = [
+                {"name": name, "answered": 0, "typical_ms": None, **seen.get(name, {})} for name in PROVIDERS
+            ]
+            state.demo_numbers = numbers, time.monotonic() + 3
+    return numbers
 
 
 class DemoMessage(BaseModel):

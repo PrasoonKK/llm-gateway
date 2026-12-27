@@ -8,7 +8,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Only these files go in. Keys are never in the box; the host passes them in when it starts.
-COPY main.py router.py breaker.py keys.py ratelimit.py cache.py requestlog.py dashboard.html demo.html ./
+COPY main.py router.py breaker.py keys.py ratelimit.py cache.py requestlog.py dashboard.html demo.html logbook.html ./
 COPY fonts ./fonts
 
 # Do not run as the all-powerful root user.

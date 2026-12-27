@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The operator's logbook: LLM Gateway</title>
+<meta name="description" content="Live numbers from the AI switchboard: who picked up, how long it took and what it cost.">
+<meta name="theme-color" content="#0f4a40">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='16' fill='%230f4a40'/><circle cx='16' cy='16' r='9' fill='%23d6b255'/><circle cx='16' cy='16' r='4.5' fill='%2306241f'/></svg>">
+<link rel="preload" href="/fonts/besley.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  @font-face { font-family: Besley; src: url("/fonts/besley.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+  @font-face { font-family: "Albert Sans"; src: url("/fonts/albert-sans.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
+  :root {
+    --panel: #0f4a40;
+    --deep: #0a362f;
+    --plate: #e6efe9;
+    --mint: #c4d8cd;
+    --ink: #0c2420;
+    --cable: #ff6b57;
+    --lamp: #ffe27a;
+    --gutter: clamp(20px, 5vw, 72px);
+    --ease-out: cubic-bezier(.23, 1, .32, 1);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scrollbar-color: var(--panel) var(--mint); }
+  body { margin: 0; background: var(--plate); color: var(--ink); font: 19px/1.55 "Albert Sans", system-ui, sans-serif; }
+  ::selection { background: var(--cable); color: var(--ink); }
+  :focus-visible { outline: 4px solid var(--cable); outline-offset: 3px; }
+  h1, h2 { font-family: Besley, Georgia, serif; font-weight: 700; letter-spacing: -.02em; line-height: 1.08; margin: 0; text-wrap: balance; }
+  h1 { font-size: clamp(36px, 4.6vw, 64px); }
+  h2 { font-size: clamp(30px, 3.6vw, 48px); }
+  p { margin: 0; text-wrap: pretty; }
+  a { color: inherit; text-underline-offset: 4px; text-decoration-thickness: 2px; }
+  .button { font: inherit; font-weight: 600; color: var(--ink); background: var(--cable); border: 0; border-radius: 6px; padding: 13px 24px; cursor: pointer; text-decoration: none; display: inline-block; transition: transform .16s var(--ease-out), background-color .16s ease; }
+  .button:active { transform: scale(.97); }
+  @media (hover: hover) and (pointer: fine) { .button:hover { background: #ff8474; } }
+
+  /* The lamps */
+  .top { background: var(--panel); color: var(--plate); padding: clamp(32px, 5vw, 60px) var(--gutter) clamp(56px, 7vw, 90px); }
+  .top :focus-visible { outline-color: var(--lamp); }
+  .top nav { margin-bottom: 26px; }
+  .top > p { max-width: 58ch; margin-top: 18px; }
+  .lamps { display: grid; grid-template-columns: repeat(25, 1fr); gap: clamp(5px, 1vw, 14px); background: var(--deep); border-radius: 16px; padding: clamp(16px, 2.6vw, 36px); margin-top: 32px; }
+  .lamps i, .key { border-radius: 50%; background: #1d4b42; }
+  .lamps i { aspect-ratio: 1; }
+  .lamps .first, .key.first { background: var(--lamp); }
+  .lamps .spare, .key.spare { background: var(--cable); }
+  .lamps .nobody, .key.nobody { background: none; box-shadow: inset 0 0 0 3px var(--plate); }
+  .keys { list-style: none; margin: 20px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 30px; }
+  .key { display: inline-block; width: .85em; height: .85em; margin-right: .5em; vertical-align: -.06em; }
+
+  /* Who picked up */
+  .who { background: var(--mint); padding: clamp(64px, 8vw, 110px) var(--gutter); display: grid; grid-template-columns: 1fr 1.5fr; gap: 36px clamp(40px, 7vw, 120px); }
+  .who p { margin-top: 16px; max-width: 34ch; }
+  .bars { display: grid; gap: 28px; align-content: start; }
+  .bars div { display: grid; grid-template-columns: 1fr auto; gap: 8px 20px; }
+  .bars b { font-weight: 600; }
+  .track { grid-column: 1 / -1; height: 30px; border-radius: 6px; background: #aec7ba; overflow: hidden; }
+  .track i { display: block; height: 100%; background: var(--panel); transform-origin: left; transition: transform .4s var(--ease-out); }
+
+  /* The logbook */
+  .book { padding: clamp(64px, 8vw, 110px) var(--gutter); }
+  .book > p { margin-top: 16px; max-width: 58ch; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0 6px; margin-top: 30px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 600; padding: 6px 20px; }
+  td { padding: 14px 20px; background: #d5e3db; }
+  td:last-child { white-space: nowrap; }
+  td:first-child { border-radius: 6px 0 0 6px; }
+  td:last-child { border-radius: 0 6px 6px 0; }
+  .leave { background: var(--deep); color: var(--plate); padding: clamp(56px, 7vw, 90px) var(--gutter); }
+  .leave p { max-width: 54ch; margin: 16px 0 26px; }
+
+  @media (max-width: 820px) {
+    body { font-size: 18px; }
+    .who { grid-template-columns: minmax(0, 1fr); }
+    .lamps { grid-template-columns: repeat(10, 1fr); gap: 10px; }
+    .bars div { grid-template-columns: 1fr; gap: 4px; }
+    .track { margin-top: 4px; }
+    th, td { padding-inline: 12px; }
+    td { padding-block: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .track i { transition: none; }
+    .button { transition: background-color .16s ease; }
+  }
+</style>
+
+<main>
+  <section class="top">
+    <nav><a href="/">Back to the switchboard</a></nav>
+    <h1 id="title">The operator’s logbook</h1>
+    <p id="summary" role="status">Opening the logbook…</p>
+    <div class="lamps" id="lamps" role="img" aria-label="No calls yet."></div>
+    <ul class="keys">
+      <li><span class="key first"></span>Groq, the first choice, picked up</li>
+      <li><span class="key spare"></span>Moved to a spare</li>
+      <li><span class="key nobody"></span>Nobody picked up</li>
+    </ul>
+  </section>
+
+  <section class="who">
+    <div>
+      <h2>Who picked up</h2>
+      <p>Groq is always called first. The others step in when it does not answer, or when a visitor cuts its line.</p>
+    </div>
+    <div class="bars" id="bars"></div>
+  </section>
+
+  <section class="book">
+    <h2>The latest calls</h2>
+    <p id="cost"></p>
+    <table id="calls" hidden>
+      <thead><tr><th scope="col">When</th><th scope="col">Picked up</th><th scope="col">Took</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section class="leave">
+    <h2>Add a line to the logbook</h2>
+    <p>Ask the switchboard a question, then come back. Your call will be at the top. We note the time, who answered
+      and the cost, but never your words or who you are.</p>
+    <a class="button" href="/">Ask a question</a>
+  </section>
+</main>
+
+<script>
+const $ = selector => document.querySelector(selector);
+const NAMES = {groq: "Groq", gemini: "Gemini", openrouter: "OpenRouter"};
+const seconds = ms => `${(ms / 1000).toFixed(1)} seconds`;
+const many = (n, word) => `${n.toLocaleString("en")} ${word}${n === 1 ? "" : "s"}`;
+const cents = dollars => dollars * 100 < .01 ? "less than a hundredth of a cent" : `about ${+(dollars * 100).toPrecision(2)} cents`;
+
+// Text always goes in as text, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function when(at) {
+  const date = new Date(at), today = date.toDateString() === new Date().toDateString();
+  const clock = date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  return today ? clock : `${date.toLocaleDateString([], {day: "numeric", month: "short"})}, ${clock}`;
+}
+
+for (const name in NAMES) {
+  $("#bars").append(el("div", {id: name}, el("b", {textContent: NAMES[name]}), el("span"), el("div", {className: "track"}, el("i"))));
+  $(`#${name} i`).style.transform = "scaleX(0)";
+}
+
+function draw({totals, providers, recent}) {
+  const {questions, answered} = totals;
+  $("#title").textContent = questions ? `${many(questions, "question")}, ${many(answered, "answer")}` : "The logbook is still empty";
+  $("#summary").textContent = questions
+    ? `This is the logbook of our demo: every real call in the last 30 days.${answered ? ` Half of the answers took ${seconds(totals.typical_ms)} or less.` : ""} Each lamp is one call, the newest first.`
+    : "Nobody has called in the last 30 days. Ask the first question, and a lamp lights up here.";
+
+  const look = call => !call ? "" : !call.provider ? "nobody" : call.provider === "groq" ? "first" : "spare";
+  const looks = Array.from({length: 100}, (_, i) => look(recent[i]));
+  $("#lamps").replaceChildren(...looks.map(className => el("i", {className})));
+  const lit = name => looks.filter(look => look === name).length;
+  $("#lamps").setAttribute("aria-label", `The last ${many(recent.length, "call")}: Groq picked up ${lit("first")}, ${lit("spare")} moved to a spare, and nobody picked up ${lit("nobody")}.`);
+
+  const most = Math.max(1, ...providers.map(provider => provider.answered));
+  for (const {name, answered, typical_ms} of providers) {
+    $(`#${name} span`).textContent = answered ? `${many(answered, "answer")}, usually in ${seconds(typical_ms)}` : "Not needed yet";
+    $(`#${name} i`).style.transform = `scaleX(${answered / most})`;
+  }
+
+  $("#cost").textContent = questions ? `At normal prices, all ${many(questions, "question")} together would have cost ${cents(totals.cost)}. We use free plans, so we paid nothing.` : "No calls yet.";
+  $("#calls").hidden = !recent.length;
+  $("#calls tbody").replaceChildren(...recent.slice(0, 10).map(call => el("tr", {},
+    el("td", {textContent: when(call.at)}),
+    el("td", {textContent: NAMES[call.provider] ?? "Nobody"}),
+    el("td", {textContent: seconds(call.ms)}))));
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/demo/stats");
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error?.message || "The logbook cannot be read right now. Try again soon.");
+    draw(data);
+  } catch (problem) {
+    $("#summary").textContent = problem instanceof TypeError ? "Could not reach the switchboard. Check your internet and try again." : problem.message;
+  }
+}
+refresh();
+// Coming back to the page updates it. A page left open stops after 5 minutes, so the free database can sleep.
+let opened = Date.now();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { opened = Date.now(); refresh(); } });
+setInterval(() => { if (!document.hidden && Date.now() - opened < 300_000) refresh(); }, 10_000);
+</script>
+</html>

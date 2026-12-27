@@ -5,7 +5,9 @@ import httpx
 import pytest
 
 import main
+import requestlog
 import router
+from test_requestlog import rows
 
 
 @pytest.fixture
@@ -34,8 +36,9 @@ def route(response):
     return [(step["provider"], step["result"]) for step in response.json()["route"]]
 
 
-def test_page_opens_without_a_key(gateway):
-    page = gateway.get("/")
+@pytest.mark.parametrize("address", ["/", "/logbook"])
+def test_page_opens_without_a_key(gateway, address):
+    page = gateway.get(address)
     assert page.status_code == 200
     fonts = re.findall(r'url\("(/fonts/[^"]+)"\)', page.text)
     assert fonts and all(gateway.get(font).status_code == 200 for font in fonts)
@@ -91,3 +94,34 @@ def test_failures_do_not_show_provider_details(demo, answer):
     response = demo(lambda request: answer)
     assert response.status_code == 503
     assert "org_secret" not in response.text
+
+
+def test_logbook_shows_demo_calls_and_nothing_else(gateway, demo):
+    demo(message="my secret question")
+    demo(break_groq=True)
+    demo(lambda request: httpx.Response(503, json={}))
+    gateway.portal.call(requestlog.queue.put_nowait, (
+        requestlog.Entry(7).at, 7, "private-app", "openrouter", 200, 5.0, 1, 1, 99.0, False, 1))
+    rows(gateway, 4)
+
+    response = gateway.get("/demo/stats")
+    numbers = response.json()
+    assert (numbers["totals"]["questions"], numbers["totals"]["answered"], numbers["totals"]["cost"]) == (3, 2, 0)
+    assert [(p["name"], p["answered"]) for p in numbers["providers"]] == [("groq", 1), ("gemini", 1), ("openrouter", 0)]
+    assert [call["provider"] for call in numbers["recent"]] == [None, "gemini", "groq"]
+    assert set(numbers["recent"][0]) == {"at", "provider", "ms", "cost"}
+    assert "secret" not in response.text and "private" not in response.text
+
+
+def test_logbook_asks_postgres_only_now_and_then(gateway, monkeypatch):
+    asked = []
+
+    async def demo_stats():
+        asked.append(1)
+        if len(asked) == 1:
+            raise OSError
+        return {"totals": {}, "providers": [], "recent": []}
+
+    monkeypatch.setattr(requestlog, "demo_stats", demo_stats)
+    assert [gateway.get("/demo/stats").status_code for _ in range(4)] == [503, 200, 200, 200]
+    assert len(asked) == 2

@@ -9,6 +9,7 @@
 ### [▶ Try the live demo](https://llm-gateway-u1en.onrender.com)
 
 No sign-up needed. Cut the line to Groq, and watch the switchboard connect you to Gemini instead.
+Then find your call in the [live logbook](https://llm-gateway-u1en.onrender.com/logbook).
 
 <a href="https://llm-gateway-u1en.onrender.com"><img src="docs/demo.jpg" width="720" alt="The demo page, drawn as a telephone switchboard. The line to Groq is cut, so the cable was moved to Gemini, which answered."></a>
 
@@ -34,6 +35,10 @@ and shows you what it costs.
 | ⚡ **Remembers answers** | The same question again is answered from memory, without asking a provider. |
 | 💬 **Streams** | Answers can arrive word by word. |
 | 📊 **Shows the numbers** | A dashboard with speed, errors and estimated cost. Your words are never logged. |
+
+<a href="https://llm-gateway-u1en.onrender.com/logbook"><img src="docs/logbook.jpg" width="720" alt="The public logbook of the demo, with one lamp for each call. Yellow lamps were answered by Groq, orange ones were moved to another provider."></a>
+
+This is the public logbook of the demo. The full dashboard covers all apps and needs an admin key.
 
 ## 🗺️ How a message travels
 
