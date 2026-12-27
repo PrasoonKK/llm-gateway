@@ -92,6 +92,13 @@ def test_extra_space_around_a_pasted_key_is_ignored(monkeypatch):
     assert seen[0].headers["authorization"] == "Bearer groq-key"
 
 
+def test_one_provider_key_is_enough(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    fake_provider(monkeypatch, lambda request: httpx.Response(200, json={}))
+    assert send({**HELLO, "model": "fast"}).headers["x-provider"] == "openrouter"
+
+
 def test_missing_key(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY")
     assert send().status_code == 500

@@ -1,0 +1,35 @@
+# Runs everything on your computer with one command: docker compose up
+services:
+  gateway:
+    build: .
+    ports: ["127.0.0.1:8000:8000"]  # only this computer can reach it
+    env_file: .env  # your provider keys
+    environment:  # these win over the addresses in .env
+      DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
+      REDIS_URL: redis://redis:6379/0
+      PORT: "8000"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  postgres:
+    image: postgres:18
+    environment:  # a simple password is fine: nothing outside these three boxes can reach it
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    volumes: ["postgres:/var/lib/postgresql"]  # keeps your API keys and the log between restarts
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U gateway -d gateway
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    healthcheck:
+      test: redis-cli ping
+      interval: 2s
+      retries: 30
+
+volumes:
+  postgres:

@@ -58,52 +58,68 @@ Splitting them into 20 small groups raised that to 756.
 Known limits: a provider that hangs without answering is given up on only after 60 seconds, and each gateway
 process remembers provider failures by itself.
 
-## Run it (Windows PowerShell)
+## Run it yourself
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) and at least one free provider key.
+`.env.example` says where to get one. With two or more, the gateway can switch between them.
+
+1. Get the code:
+
+       git clone https://github.com/PrasoonKK/llm-gateway
+       cd llm-gateway
+
+2. Copy `.env.example` to a new file named `.env`, and put your provider keys in it.
+
+3. Start the gateway, Postgres and Redis:
+
+       docker compose up --build
+
+4. Open http://localhost:8000 and send a message.
+
+Ctrl+C stops it. Your keys and the log are kept for next time.
+
+## Use it from your own app
+
+Make a gateway key. It is shown only once:
+
+    docker compose exec gateway python keys.py "my app" admin
+
+The gateway understands the same requests as OpenAI, so their library works. Only the address and the key change:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="gw_...")
+answer = client.chat.completions.create(model="fast", messages=[{"role": "user", "content": "Hello!"}])
+print(answer.choices[0].message.content)
+```
+
+`fast` uses the first provider that works. `groq/fast`, `gemini/fast` and `openrouter/fast` use only that one.
+At temperature 0, a repeated question is answered from the cache for an hour.
+
+An `admin` key can also open http://localhost:8000/dashboard and make or cancel other keys. For an app that only
+sends messages, use `client` instead of `admin`. Each key may send 60 messages a minute.
+
+## Work on the code without Docker
+
+This is for Windows PowerShell. Postgres and Redis must be running, and their addresses must be in `.env`.
 
     python -m venv $HOME\venvs\llm-gateway
     & $HOME\venvs\llm-gateway\Scripts\python.exe -m pip install -r requirements-dev.txt
+    & $HOME\venvs\llm-gateway\Scripts\python.exe -m uvicorn main:app
 
-Copy `.env.example` to `.env` and add your three provider keys.
-
-Postgres and Redis run inside Ubuntu (WSL). Windows puts Ubuntu to sleep when it is idle, so keep it awake
-in its own terminal:
+If they run inside Ubuntu (WSL), keep it awake in its own terminal, because Windows puts it to sleep when idle:
 
     wsl -d Ubuntu --exec sleep infinity
 
-Make yourself a key, and put it in `.env` as `GATEWAY_API_KEY`:
-
-    & $HOME\venvs\llm-gateway\Scripts\python.exe keys.py "my laptop" admin
-
-Then start the server:
-
-    & $HOME\venvs\llm-gateway\Scripts\python.exe -m uvicorn main:app
-
-In another terminal:
+With a gateway key in `.env` as `GATEWAY_API_KEY`, these send a message, and show the cache working:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello"
-
-`fast` goes to Groq. To choose a provider, add its name:
-
-    & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" openrouter/fast
-    & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" gemini/fast
-
-Each key has a limit of messages per minute. At temperature 0, a repeated question is answered from the cache
-for an hour. To see that:
-
     & $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
-
-To talk to the one on the internet, put its key in `.env` as `ONLINE_GATEWAY_API_KEY` and add `--online`:
-
-    & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello" --online
-
-## Dashboard
-
-Every message is logged in Postgres: who, which provider, how long, tokens and estimated cost, but never the words.
-Open http://127.0.0.1:8000/dashboard and enter an admin key to see the numbers.
 
 ## Load test and failure demo
 
-Both use the test databases and a pretend provider, so they cost nothing. Each takes about a minute:
+Both need the setup without Docker. They use the test databases and a pretend provider, so they cost nothing. Each takes about a minute:
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py outage
     & $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py load
@@ -114,7 +130,8 @@ On Windows the load numbers are lower than on Linux.
 
     & $HOME\venvs\llm-gateway\Scripts\python.exe -m pytest
 
-GitHub runs the same tests on every push, then builds the Docker image and checks that it starts.
+The tests need a second database named `gateway_test`. GitHub runs them on every push, then starts everything
+with Docker as described above and checks that it works.
 
 ## Put it online
 

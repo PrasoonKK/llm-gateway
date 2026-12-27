@@ -1,4 +1,4 @@
-# GitHub runs this on every push: all the tests, then a check that the Docker box really works.
+# GitHub runs this on every push: all the tests, then a check that the Docker setup really works.
 name: CI
 on: [push, pull_request]
 permissions:
@@ -34,16 +34,17 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: pytest
 
-      - run: docker build -t gateway .
-      - name: The box starts, and its guard works
+      # The same steps as in the README.
+      - run: cp .env.example .env
+      - run: docker compose up --build --detach
+      - name: It starts, and its guard works
         run: |
-          docker run -d --name gateway --network host -e DATABASE_URL -e REDIS_URL -e PORT=8000 gateway
           curl --silent --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health
-          key=$(docker exec gateway python keys.py "smoke test" admin | tail -n 1)
+          key=$(docker compose exec -T gateway python keys.py "smoke test" admin | tail -n 1)
           status() { curl --silent --output /dev/null --write-out '%{http_code}' "$@"; }
           test "$(status http://127.0.0.1:8000/admin/stats)" = 401
           test "$(status -H "Authorization: Bearer $key" http://127.0.0.1:8000/admin/stats)" = 200
           test "$(status http://127.0.0.1:8000/dashboard)" = 200
           test "$(status http://127.0.0.1:8000/)" = 200
       - if: failure()
-        run: docker logs gateway || true
+        run: docker compose logs || true
