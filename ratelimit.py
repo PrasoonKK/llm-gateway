@@ -37,9 +37,12 @@ return string.format('%.6f', wait)
 
 class RateLimiter:
     def __init__(self, redis_url: str):
-        self.redis = redis.from_url(
-            redis_url, socket_connect_timeout=0.5, socket_timeout=0.5, retry=Retry(NoBackoff(), 0)
+        # Free Redis plans allow 50 connections. When all of ours are busy, wait briefly for one.
+        pool = redis.BlockingConnectionPool.from_url(
+            redis_url, max_connections=40, timeout=0.5,
+            socket_connect_timeout=0.5, socket_timeout=0.5, retry=Retry(NoBackoff(), 0),
         )
+        self.redis = redis.Redis.from_pool(pool)
         self.script = self.redis.register_script(TAKE_TOKEN)
         self.breaker = Breaker()  # so a dead Redis does not slow down every message
         self.jars = {}  # only used while Redis is down: key id -> (tokens, time)

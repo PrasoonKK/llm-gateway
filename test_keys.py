@@ -1,3 +1,6 @@
+import asyncio
+import os
+
 import asyncpg
 import pytest
 
@@ -66,3 +69,12 @@ def test_postgres_down_gives_a_clear_error(gateway, monkeypatch, problem):
     monkeypatch.setattr(keys, "find", find)
     response = gateway.post("/v1/chat/completions", json=CHAT, headers={"Authorization": "Bearer x"})
     assert response.status_code == 503
+
+
+def test_accepts_the_kind_of_address_neon_gives(monkeypatch):
+    async def go():
+        await keys.connect()
+        await keys.pool.close()
+
+    monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_URL"] + "?sslmode=require&channel_binding=require")
+    asyncio.run(go())

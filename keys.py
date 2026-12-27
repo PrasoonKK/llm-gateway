@@ -25,7 +25,9 @@ pool = None  # a few open connections to Postgres, shared by all requests
 
 async def connect():
     global pool
-    pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, timeout=5, command_timeout=5)
+    # Neon adds this setting to its addresses, but asyncpg does not know it and would refuse to connect.
+    url = os.environ["DATABASE_URL"].replace("&channel_binding=require", "")
+    pool = await asyncpg.create_pool(url, min_size=1, timeout=5, command_timeout=5)
     await pool.execute(TABLE)
 
 
