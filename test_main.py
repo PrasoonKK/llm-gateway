@@ -192,3 +192,41 @@ def test_broken_stream_ends_with_error_event(monkeypatch, problem):
 def test_error_before_stream_starts_keeps_its_status(monkeypatch):
     response = send_stream(monkeypatch, FakeStream([b'{"error": {"message": "slow down"}}']), 429)
     assert (response.status_code, response.json()["error"]["message"]) == (429, "groq: slow down")
+
+
+@pytest.mark.parametrize("stream", [
+    FakeStream([], httpx.ReadError),
+    FakeStream([b": still thinking\n\n"], httpx.ReadTimeout),
+    FakeStream([]),
+    FakeStream([b'data: {"id": "1", "error": {"message": "overloaded"}}\n\n']),
+])
+def test_stream_that_dies_before_it_starts_moves_to_the_next_provider(monkeypatch, stream):
+    def provider(request):
+        groq = str(request.url) == main.PROVIDERS["groq"]["url"]
+        return httpx.Response(200, stream=stream if groq else FakeStream([HI, DONE]))
+
+    fake_provider(monkeypatch, provider)
+    response = send({**HELLO, "model": "fast", "stream": True})
+    assert (response.headers["x-provider"], response.content) == ("gemini", HI + DONE)
+    assert stream.closed
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_total_time_limit(monkeypatch, streaming):
+    async def provider(request):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(main, "TIME_LIMIT", 0.05)
+    fake_provider(monkeypatch, provider)
+    response = send({**HELLO, "stream": streaming})
+    assert (response.status_code, response.json()["error"]["type"]) == (504, "gateway_error")
+
+
+def test_connection_groups_take_turns():
+    transport = main.ConnectionGroups(groups=2, each=1)
+    used = []
+    for number in range(2):
+        transport.groups[number].handle_async_request = lambda request, number=number: asyncio.sleep(0, used.append(number))
+    for _ in range(4):
+        asyncio.run(transport.handle_async_request(None))
+    assert used == [0, 1, 0, 1]

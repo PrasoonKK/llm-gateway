@@ -1,4 +1,6 @@
 """LLM gateway: pass a chat request to Groq, Gemini or OpenRouter, streamed or not."""
+import asyncio
+import itertools
 import json
 import math
 import os
@@ -40,6 +42,9 @@ PROVIDERS = {
     },
 }
 
+TIME_LIMIT = 90  # seconds to get an answer, or the start of a streamed one, over all tries and providers
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Runs when the server starts, and after `yield` when it stops."""
@@ -54,7 +59,27 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="LLM Gateway", lifespan=lifespan)
-client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5))
+
+
+class ConnectionGroups(httpx.AsyncBaseTransport):
+    """Open connections to the providers, in small groups that take turns.
+
+    httpx compares all connections in a group with each other on every message. One group of 300 took so long
+    that the gateway handled 32 messages a second; 20 groups of 10 handle over 700 (see loadtest.py).
+    """
+
+    def __init__(self, groups: int = 20, each: int = 10):
+        ssl = httpx.create_ssl_context()
+        # Both limits must be equal: above the second one, httpx reconnects for every message.
+        limits = httpx.Limits(max_connections=each, max_keepalive_connections=each)
+        self.groups = [httpx.AsyncHTTPTransport(verify=ssl, limits=limits) for _ in range(groups)]
+        self.turns = itertools.cycle(self.groups)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await next(self.turns).handle_async_request(request)
+
+
+client = httpx.AsyncClient(transport=ConnectionGroups(), timeout=httpx.Timeout(60, connect=5))
 
 
 def error_body(message: str) -> dict:
@@ -113,14 +138,34 @@ def read_usage(line: bytes):
         return None, False
 
 
-async def relay(response: httpx.Response, name: str, model: str, wants_usage: bool, log: requestlog.Entry):
+async def read_start(chunks) -> tuple[bytes, bool]:
+    """Read a streamed answer up to its first event. Returns what we read, and whether the answer really started."""
+    start = b""
+    async for chunk in chunks:
+        start += chunk
+        for line in start.split(b"\n")[:-1]:  # the last piece may be half a line
+            if line.startswith(b"data:"):
+                try:
+                    return start, "error" not in json.loads(line.removeprefix(b"data:"))
+                except (ValueError, TypeError):
+                    return start, True  # not ours to judge, pass it on
+    return start, False
+
+
+async def with_start(start: bytes, chunks):
+    yield start
+    async for chunk in chunks:
+        yield chunk
+
+
+async def relay(response: httpx.Response, chunks, name: str, model: str, wants_usage: bool, log: requestlog.Entry):
     """Pass a streamed answer on as it arrives. If it breaks off, end with an error event."""
     unfinished = b""
     done = False
     problem = f"{name} stopped before the answer was complete."
     log.status = 499  # what we log if the app hangs up before the end
     try:
-        async for chunk in response.aiter_bytes():
+        async for chunk in chunks:
             # Only send whole lines, so a break never leaves half a message.
             lines, newline, unfinished = (unfinished + chunk).rpartition(b"\n")
             if not newline:
@@ -184,8 +229,18 @@ async def ask_provider(name: str, alias: str, body: dict, log: requestlog.Entry)
             stream=True,
         )
         if body.get("stream") and response.is_success:
+            # Until the first event nothing has reached the app, so another provider can still take over.
+            chunks = response.aiter_bytes()
+            started = False
+            try:
+                start, started = await read_start(chunks)
+            finally:
+                if not started:
+                    await response.aclose()
+            if not started:
+                raise ProviderError(502, f"{name} stopped before the answer began.")
             return StreamingResponse(
-                relay(response, name, model, bool(options.get("include_usage")), log),
+                relay(response, with_start(start, chunks), name, model, bool(options.get("include_usage")), log),
                 media_type="text/event-stream",
                 headers={"X-Provider": name},
             )
@@ -302,7 +357,10 @@ async def answer(request: Request, who, log: requestlog.Entry):
 
     # 4. Let the router find a provider that answers.
     try:
-        response = await ask_with_failover(names, lambda name: ask_provider(name, alias, body, log))
+        async with asyncio.timeout(TIME_LIMIT):
+            response = await ask_with_failover(names, lambda name: ask_provider(name, alias, body, log))
+    except TimeoutError:
+        return error(504, f"No provider answered within {TIME_LIMIT} seconds.")
     except ProviderError as problem:
         return error(problem.status, problem.message)
     if saved_as:

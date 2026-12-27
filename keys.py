@@ -4,6 +4,7 @@ import hashlib
 import os
 import secrets
 import sys
+import time
 
 import asyncpg
 from dotenv import load_dotenv
@@ -20,6 +21,8 @@ CREATE TABLE IF NOT EXISTS api_keys (
 )
 """
 
+REMEMBER = 600  # seconds a key keeps working after Postgres goes down
+remembered = {}  # key hash -> (details, when we last checked). Only used while Postgres is down.
 pool = None  # a few open connections to Postgres, shared by all requests
 
 
@@ -49,9 +52,21 @@ async def create(name: str, role: str = "client", rate_limit: int = 60) -> dict:
 
 async def find(key: str):
     """The key's details, or None if it does not exist or was revoked."""
-    return await pool.fetchrow(
-        "SELECT id, name, role, rate_limit FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL", hash_key(key)
-    )
+    key_hash = hash_key(key)
+    try:
+        found = await pool.fetchrow(
+            "SELECT id, name, role, rate_limit FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL", key_hash
+        )
+    except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError):  # OSError includes timeouts
+        found, checked = remembered.get(key_hash, (None, 0))
+        if not found or time.monotonic() - checked >= REMEMBER:
+            raise
+        return found
+    if found:
+        remembered[key_hash] = found, time.monotonic()
+    else:
+        remembered.pop(key_hash, None)
+    return found
 
 
 async def revoke(key_id: int) -> bool:

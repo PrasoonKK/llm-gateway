@@ -78,3 +78,26 @@ def test_accepts_the_kind_of_address_neon_gives(monkeypatch):
 
     monkeypatch.setenv("DATABASE_URL", os.environ["DATABASE_URL"] + "?sslmode=prefer&channel_binding=require")
     asyncio.run(go())
+
+
+def test_known_key_still_works_for_a_while_when_postgres_is_down(gateway, monkeypatch):
+    def status(headers):
+        return gateway.post("/v1/chat/completions", json=CHAT, headers=headers).status_code
+
+    class Down:
+        async def fetchrow(self, *args):
+            raise ConnectionRefusedError
+
+        executemany = fetchrow  # the request log uses this one
+
+    known, unknown, revoked = (make(gateway, "client") for _ in range(3))
+    assert status(known) == status(revoked) == 400
+    gateway.portal.call(keys.revoke, 3)
+    assert status(revoked) == 401
+
+    with monkeypatch.context() as patch:
+        patch.setattr(keys, "pool", Down())
+        assert status(known) == 400
+        assert status(unknown) == status(revoked) == 503
+        patch.setattr(keys, "REMEMBER", 0)
+        assert status(known) == 503

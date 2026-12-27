@@ -4,3 +4,4 @@ httpx==0.29.0
 python-dotenv==1.2.5
 asyncpg==0.32.0
 redis==8.2.1
+sniffio==1.3.1  # httpx looks for this on every message, and is slow when it is missing
