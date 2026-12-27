@@ -1,27 +1,72 @@
-# LLM Gateway
+<div align="center">
 
-One server between your apps and AI providers. Apps send every message to the gateway. It checks who is asking,
-passes the message to Groq, Gemini or OpenRouter, and switches to another one when a provider fails.
-It accepts OpenAI-style chat requests, streamed or not.
+# 🚦 LLM Gateway
+
+**When one AI provider breaks, your app keeps getting answers.**
+
+[![Tests](https://github.com/PrasoonKK/llm-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PrasoonKK/llm-gateway/actions/workflows/ci.yml)
+
+### [▶ Try the live demo](https://llm-gateway-u1en.onrender.com)
+
+No sign-up needed. Break Groq, and watch Gemini answer instead.
+
+<a href="https://llm-gateway-u1en.onrender.com"><img src="docs/demo.jpg" width="720" alt="The demo page. Groq is switched off and failed 3 times, so the message went from the gateway to Gemini, which answered."></a>
+
+<sub>The demo runs on a free server that sleeps when nobody uses it, so the first visit can take a minute.</sub>
+
+</div>
+
+## 🎯 The goal
+
+Most apps that use AI depend on one provider. When that provider is down or too busy, the app stops working too.
+
+This project puts one server, the **gateway**, between your apps and three AI providers: Groq, Gemini and OpenRouter.
+Your app sends its message to one address. The gateway finds a provider that answers, controls who can use it,
+and shows you what it costs.
+
+## ✨ What it does
+
+| | |
+| --- | --- |
+| 🔀 **Switches providers** | If one fails, it tries again, then moves to the next. One that keeps failing gets a rest. |
+| 🔑 **Checks API keys** | Every app gets its own key, which you can cancel at any time. |
+| 🚧 **Limits the speed** | No single app can use up everything. |
+| ⚡ **Remembers answers** | The same question again is answered from memory, without asking a provider. |
+| 💬 **Streams** | Answers can arrive word by word. |
+| 📊 **Shows the numbers** | A dashboard with speed, errors and estimated cost. Your words are never logged. |
+
+## 🗺️ How a message travels
 
 ```mermaid
 flowchart LR
-    App -->|API key| Guard[Check key] --> Limit[Rate limit] --> Cache[Cache] --> Router[Router: retries,<br>failover, circuit breaker]
-    Router --> Groq & Gemini & OpenRouter
-    Guard -.- Postgres[(Postgres:<br>keys, request log)]
-    Limit & Cache -.- Redis[(Redis)]
+    App([Your app]) --> Guard[Check key] --> Limit[Check speed limit] --> Cache[Seen it before?] --> Router{Router}
+    Router --> Groq
+    Router -. if Groq fails .-> Gemini
+    Router -. if Gemini fails too .-> OpenRouter
 ```
 
-**[Try the live demo](https://llm-gateway-u1en.onrender.com)**: break Groq and watch your message go to Gemini.
-It runs on a free server that sleeps when unused, so the first visit can take a minute.
+**Built with** Python, FastAPI, Postgres (keys and log), Redis (limits and remembered answers), Docker and GitHub Actions.
 
-## Measured results
+## 📈 How well it works
 
-From `loadtest.py`: the real gateway, Postgres and Redis on one laptop (Core i7-12700H, Linux in WSL),
-one gateway process, against a pretend provider that takes 200 ms to answer. December 2026.
-The free server it is hosted on is much smaller, so expect less there.
+| | |
+| --- | --- |
+| **850 of 850** | messages answered while a provider was broken for 10 seconds |
+| **1.15 seconds** | until the next provider took over |
+| **468 a second** | messages handled, with about 25 ms added or less for 95% of them |
 
-**Load.** "Added" is the time through the gateway minus the time without it.
+Measured on a laptop with a pretend AI provider. The free demo server is much smaller, so expect less there.
+
+<details>
+<summary><b>All the measurements, and a slowdown they revealed</b></summary>
+
+<br>
+
+`loadtest.py` runs the real gateway, Postgres and Redis on one laptop (Core i7-12700H, Linux in WSL), with one gateway
+process and a pretend provider that takes 200 ms to answer. December 2026.
+
+**Load.** "Added" is the time through the gateway minus the time without it. Half of the messages are faster than p50,
+and 95% are faster than p95.
 
 | Apps at once | Messages a second | Failed | Added, p50 | Added, p95 |
 | --- | --- | --- | --- | --- |
@@ -40,51 +85,47 @@ The free server it is hosted on is much smaller, so expect less there.
 | Messages that were slowed down | 20, the slowest took 1.6 s |
 | Until the repaired provider was used again | 21.6 s (it rests for 30 s after its last failure) |
 
-**What the load test found.** With 200 apps at once, the gateway first managed only 279 messages a second. The HTTP library
+**The slowdown.** With 200 apps at once, the gateway first managed only 279 messages a second. The HTTP library
 compares all its open connections with each other on every message, and reconnected each time above 20 connections.
 Splitting them into 20 small groups raised that to 756.
 
-## Design choices
+</details>
 
-- **When Redis is down,** each gateway counts messages in its own memory and skips the cache. Limits get looser, but apps still get answers.
-- **When Postgres is down,** keys used in the last 10 minutes keep working. Other keys get error 503.
-- **A streamed answer** can move to another provider only before its first word. After that the app gets an error event,
-  because a second model would not continue the same sentence.
-- **Every message has 90 seconds** to get an answer, over all tries and providers.
-- **The demo page needs no key,** so it has its own limits: per visitor, for everyone together, and per day. Without Redis
-  it cannot count, so it closes. Breaking Groq there only affects that visitor.
-- **Only hashes of API keys are stored,** and the words of messages are never logged. The cache keeps answers for an hour, separately per key.
+## 🚀 Run it yourself
 
-Known limits: a provider that hangs without answering is given up on only after 60 seconds, and each gateway
-process remembers provider failures by itself.
+You need [Docker](https://docs.docker.com/get-started/get-docker/) and one free key, from
+[Groq](https://console.groq.com/keys), [Gemini](https://aistudio.google.com/apikey) or
+[OpenRouter](https://openrouter.ai/keys). With two or more keys, the gateway can switch between them.
 
-## Run it yourself
+**1. Get the code**
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) and at least one free provider key.
-`.env.example` says where to get one. With two or more, the gateway can switch between them.
+```
+git clone https://github.com/PrasoonKK/llm-gateway
+cd llm-gateway
+```
 
-1. Get the code:
+**2. Add your key.** Copy the file `.env.example`, name the copy `.env`, and paste your key into it.
 
-       git clone https://github.com/PrasoonKK/llm-gateway
-       cd llm-gateway
+**3. Start everything**
 
-2. Copy `.env.example` to a new file named `.env`, and put your provider keys in it.
+```
+docker compose up --build
+```
 
-3. Start the gateway, Postgres and Redis:
+**4. Open http://localhost:8000** and send a message. 🎉
 
-       docker compose up --build
+Press Ctrl+C to stop. Your keys and the log are kept for next time.
 
-4. Open http://localhost:8000 and send a message.
+## 🔌 Use it in your app
 
-Ctrl+C stops it. Your keys and the log are kept for next time.
+While it runs, make a gateway key in a second terminal. It is shown only once:
 
-## Use it from your own app
+```
+docker compose exec gateway python keys.py "my app" admin
+```
 
-Make a gateway key. It is shown only once:
-
-    docker compose exec gateway python keys.py "my app" admin
-
-The gateway understands the same requests as OpenAI, so their library works. Only the address and the key change:
+The gateway understands the same requests as OpenAI, so you can use their library (`pip install openai`).
+Only the address and the key change:
 
 ```python
 from openai import OpenAI
@@ -94,47 +135,100 @@ answer = client.chat.completions.create(model="fast", messages=[{"role": "user",
 print(answer.choices[0].message.content)
 ```
 
-`fast` uses the first provider that works. `groq/fast`, `gemini/fast` and `openrouter/fast` use only that one.
-At temperature 0, a repeated question is answered from the cache for an hour.
+| Model name | Who answers |
+| --- | --- |
+| `fast` | the first provider that works |
+| `groq/fast`, `gemini/fast`, `openrouter/fast` | only that provider |
 
-An `admin` key can also open http://localhost:8000/dashboard and make or cancel other keys. For an app that only
-sends messages, use `client` instead of `admin`. Each key may send 60 messages a minute.
+**Good to know**
 
-## Work on the code without Docker
+- An `admin` key also opens the dashboard at http://localhost:8000/dashboard. For an app that only sends messages,
+  write `client` instead.
+- Each key may send 60 messages a minute.
+- Answers are remembered for an hour, but only for requests with `temperature=0` that are not streamed.
 
-This is for Windows PowerShell. Postgres and Redis must be running, and their addresses must be in `.env`.
+## 🔍 More details
 
-    python -m venv $HOME\venvs\llm-gateway
-    & $HOME\venvs\llm-gateway\Scripts\python.exe -m pip install -r requirements-dev.txt
-    & $HOME\venvs\llm-gateway\Scripts\python.exe -m uvicorn main:app
+<details>
+<summary><b>What happens when something breaks</b></summary>
+
+<br>
+
+- **A provider fails:** the gateway tries it up to 3 times, then uses the next one. After 3 failed messages in a row,
+  that provider is skipped for 30 seconds.
+- **Redis is down:** each gateway counts messages in its own memory and forgets remembered answers. Limits get looser,
+  but apps still get answers.
+- **Postgres is down:** keys used in the last 10 minutes keep working. Other keys get error 503.
+- **A streamed answer breaks off:** before the first word, another provider takes over. After that the app gets an
+  error event, because a second model would not continue the same sentence.
+- **Nobody answers:** the app gets an error after 90 seconds at most.
+
+**Known limits:** a provider that hangs without answering is given up on only after 60 seconds, and each gateway
+process remembers provider failures by itself.
+
+</details>
+
+<details>
+<summary><b>How keys and messages are kept safe</b></summary>
+
+<br>
+
+- Only hashes of gateway keys are stored, so a stolen database does not reveal them.
+- Provider keys stay on the server, in `.env` or the host's settings. Apps never see them.
+- The words of messages are never logged. Remembered answers are kept separately for each key.
+- The demo page needs no key, so it has its own limits: per visitor, for everyone together, and per day. Without Redis
+  it cannot count, so it closes. Breaking Groq there only affects that visitor.
+
+</details>
+
+<details>
+<summary><b>Work on the code without Docker</b></summary>
+
+<br>
+
+These commands are for Windows PowerShell. Postgres and Redis must be running, and their addresses must be in `.env`.
+
+```powershell
+python -m venv $HOME\venvs\llm-gateway
+& $HOME\venvs\llm-gateway\Scripts\python.exe -m pip install -r requirements-dev.txt
+& $HOME\venvs\llm-gateway\Scripts\python.exe -m uvicorn main:app
+```
 
 If they run inside Ubuntu (WSL), keep it awake in its own terminal, because Windows puts it to sleep when idle:
 
-    wsl -d Ubuntu --exec sleep infinity
+```powershell
+wsl -d Ubuntu --exec sleep infinity
+```
 
-With a gateway key in `.env` as `GATEWAY_API_KEY`, these send a message, and show the cache working:
+With a gateway key in `.env` as `GATEWAY_API_KEY`, these send a message, and show a remembered answer:
 
-    & $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello"
-    & $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
+```powershell
+& $HOME\venvs\llm-gateway\Scripts\python.exe hello.py "hello"
+& $HOME\venvs\llm-gateway\Scripts\python.exe ask_twice.py
+```
 
-## Load test and failure demo
+The tests, the failure demo and the load test need a second database named `gateway_test`. They use pretend
+providers, so they cost nothing:
 
-Both need the setup without Docker. They use the test databases and a pretend provider, so they cost nothing. Each takes about a minute:
-
-    & $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py outage
-    & $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py load
+```powershell
+& $HOME\venvs\llm-gateway\Scripts\python.exe -m pytest
+& $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py outage
+& $HOME\venvs\llm-gateway\Scripts\python.exe loadtest.py load
+```
 
 On Windows the load numbers are lower than on Linux.
 
-## Test it
+</details>
 
-    & $HOME\venvs\llm-gateway\Scripts\python.exe -m pytest
+<details>
+<summary><b>Put it online</b></summary>
 
-The tests need a second database named `gateway_test`. GitHub runs them on every push, then starts everything
-with Docker as described above and checks that it works.
-
-## Put it online
+<br>
 
 `render.yaml` tells [Render](https://render.com) to run the Docker image and a small Redis. Postgres is at
 [Neon](https://neon.com). Render asks for the database address and the provider keys once, when you first set it up.
-A push to `main` goes live only after the tests pass.
+
+On every push, GitHub runs all the tests and starts everything with Docker as described above. A push to `main` goes
+live only if that works.
+
+</details>
